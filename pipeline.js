@@ -10,9 +10,11 @@ import {
 import { runSetup } from './lib/processors/setup.js';
 import { runFileIndexing } from './lib/processors/file-indexing.js';
 import { runFSDBinaryConversion } from './lib/processors/fsdbinary.js';
+import { runStaticDumpConversion } from './lib/processors/static-dump.js';
 import { runTypeNameExtraction } from './lib/processors/type-names.js';
 import { runBlueprintAnalysis } from './lib/processors/blueprints.js';
 import { processStellarCartography } from './lib/processors/stellar-cartography.js';
+import { runFrontierAssetExtraction } from './lib/processors/frontier-assets.js';
 import { runCleanup } from './lib/processors/cleanup.js';
 
 /**
@@ -67,7 +69,7 @@ function showHelp() {
     logger.info('\nUsage: npm run pipeline [options]');
     logger.info('\nOptions:');
     logger.info('  --steps <steps>     Comma-separated list of steps to run');
-    logger.info('                      Options: setup, index, fsdbinary, types, blueprints, stellar, cleanup, all');
+    logger.info('                      Options: setup, index, fsdbinary, static, types, blueprints, stellar, frontier, cleanup, all');
     logger.info('                      Default: all (setup runs automatically only if config missing)');
     logger.info('  --skip-setup        Skip setup validation (assumes already configured)');
     logger.info('  --force             Force cleanup without confirmation (required for cleanup step)');
@@ -79,7 +81,7 @@ function showHelp() {
     logger.info('  npm run pipeline -- --steps setup       # Force setup reconfiguration');
     logger.info('  npm run pipeline -- --steps cleanup --force  # Reset to clean state');
     logger.info('  npm run pipeline -- --steps cleanup --force --deep  # Deep cleanup including node_modules');
-    logger.info('  npm run pipeline -- --steps types,blueprints  # Run specific steps only');
+    logger.info('  npm run pipeline -- --steps static,types,blueprints,frontier  # Run specific steps only');
     logger.info('  npm run pipeline -- --skip-setup        # Skip setup validation');
 }
 
@@ -132,10 +134,10 @@ async function runPipeline() {
             const needsSetup = !files.exists('.eve-frontier-path') || !files.exists('.python312-path');
             
             if (needsSetup) {
-                steps = ['setup', 'index', 'fsdbinary', 'types', 'blueprints', 'stellar'];
+                steps = ['setup', 'index', 'fsdbinary', 'static', 'types', 'blueprints', 'stellar', 'frontier'];
                 logger.info('Configuration missing - setup will be included automatically');
             } else {
-                steps = ['index', 'fsdbinary', 'types', 'blueprints', 'stellar'];
+                steps = ['index', 'fsdbinary', 'static', 'types', 'blueprints', 'stellar', 'frontier'];
                 logger.info('Configuration found - skipping setup step');
             }
         } else {
@@ -181,30 +183,48 @@ async function runPipeline() {
             globalStats.increment('stepsCompleted');
         }
         
-        // Step 4: Type Name Extraction
+        // Step 4: Static Cache Dump
+        if (steps.includes('static')) {
+            logger.info('\n💾 Step 4: FSD Lite Static Cache to JSON Conversion');
+            logger.info('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+            
+            results.static = await runStaticDumpConversion();
+            globalStats.increment('stepsCompleted');
+        }
+        
+        // Step 5: Type Name Extraction
         if (steps.includes('types')) {
-            logger.info('\n🏷️  Step 4: Type Name Extraction');
+            logger.info('\n🏷️  Step 5: Type Name Extraction');
             logger.info('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
             
             results.types = await runTypeNameExtraction();
             globalStats.increment('stepsCompleted');
         }
         
-        // Step 5: Blueprint Analysis
+        // Step 6: Blueprint Analysis
         if (steps.includes('blueprints')) {
-            logger.info('\n🏭 Step 5: Blueprint Analysis and BOM Generation');
+            logger.info('\n🏭 Step 6: Blueprint Analysis and BOM Generation');
             logger.info('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
             
             results.blueprints = await runBlueprintAnalysis();
             globalStats.increment('stepsCompleted');
         }
         
-        // Step 6: Stellar Cartography
+        // Step 7: Stellar Cartography
         if (steps.includes('stellar')) {
-            logger.info('\n🌌 Step 6: Stellar Cartography Data Processing');
+            logger.info('\n🌌 Step 7: Stellar Cartography Data Processing');
             logger.info('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
             
             results.stellar = await processStellarCartography(process.cwd(), {});
+            globalStats.increment('stepsCompleted');
+        }
+        
+        // Step 8: Frontier Assets Extraction
+        if (steps.includes('frontier')) {
+            logger.info('\n🎯 Step 8: EVE Frontier Asset Extraction');
+            logger.info('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+            
+            results.frontier = await runFrontierAssetExtraction();
             globalStats.increment('stepsCompleted');
         }
         
@@ -244,7 +264,7 @@ async function runPipeline() {
         logger.info(`   Total processing time: ${summary.processingTime}`, 'bright');
         
         // Only show data structure info if data processing steps were run
-        const dataProcessingSteps = ['index', 'fsdbinary', 'types', 'blueprints'];
+        const dataProcessingSteps = ['index', 'fsdbinary', 'static', 'types', 'blueprints', 'frontier'];
         const hasDataProcessing = steps.some(step => dataProcessingSteps.includes(step));
         
         if (hasDataProcessing) {
@@ -261,6 +281,8 @@ async function runPipeline() {
             logger.info('   data/json/types.json                      - Complete type database', 'green');
             logger.info('   data/extracted/type_names_published.json  - Type ID → name mappings', 'green');
             logger.info('   data/extracted/clean_blueprints_to_materials.json - Blueprint BOM', 'green');
+            logger.info('   data/extracted/frontier_assets.json       - EVE Frontier asset index', 'green');
+            logger.info('   data/extracted/icons/                     - Frontier asset icons', 'green');
             
             // Save pipeline results only if we have data to save
             const pipelineResults = {
